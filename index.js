@@ -19,6 +19,7 @@ const client = new line.messagingApi.MessagingApiClient({
 const students = new Map();
 const regSessions = new Map();
 const qrTokens = new Map();
+const attendanceLogs = [];
 
 app.get('/qr/:token.png', async (req, res) => {
   const item = qrTokens.get(req.params.token);
@@ -45,6 +46,63 @@ app.post('/webhook', line.middleware(lineConfig), async (req, res) => {
 });
 
 app.use(express.json());
+
+app.post('/api/scan', async (req, res) => {
+  try {
+    const { token, userId, direction } = req.body || {};
+    if (!token) {
+      return res.status(400).json({ ok: false, message: 'Missing token' });
+    }
+
+    const item = qrTokens.get(token);
+    if (!item) {
+      return res.status(404).json({ ok: false, message: 'Token not found' });
+    }
+    if (item.used) {
+      return res.status(409).json({ ok: false, message: 'Token already used' });
+    }
+    if (Date.now() > item.expiresAt) {
+      return res.status(410).json({ ok: false, message: 'Token expired' });
+    }
+    if (userId && item.userId !== userId) {
+      return res.status(400).json({ ok: false, message: 'User mismatch' });
+    }
+
+    const finalDirection = direction || item.direction;
+    item.used = true;
+
+    const student = students.get(item.userId);
+    const timestamp = new Date().toISOString();
+    const record = {
+      token,
+      userId: item.userId,
+      studentId: student?.studentId || null,
+      fullName: student?.fullName || null,
+      major: student?.major || null,
+      direction: finalDirection,
+      scannedAt: timestamp,
+    };
+    attendanceLogs.push(record);
+
+    if (lineConfig.channelAccessToken) {
+      const dirText = finalDirection === 'IN' ? 'เข้าวิทยาลัย' : 'ออกวิทยาลัย';
+      await client.pushMessage({
+        to: item.userId,
+        messages: [
+          {
+            type: 'text',
+            text: `บันทึกการ${dirText}สำเร็จแล้วครับ ✅\nชื่อ: ${student?.fullName || '-'}\nรหัส: ${student?.studentId || '-'}`,
+          },
+        ],
+      });
+    }
+
+    return res.status(200).json({ ok: true, data: record });
+  } catch (err) {
+    console.error('Scan error:', err);
+    return res.status(500).json({ ok: false, message: 'Internal server error' });
+  }
+});
 
 function mainMenuQuickReply() {
   return {
